@@ -1,0 +1,35 @@
+{
+  "name": "claude-agy-bridge",
+  "version": "1.0.0",
+  "description": "Safe, observable bridge to invoke Antigravity (agy) agent CLI from Claude Code and other agent workflows with session resume and diff tracking",
+  "type": "module",
+  "bin": {
+    "agy-bridge": "./bin/agy-bridge"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "skills",
+    "commands",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node tests/bridge.test.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "claude-code",
+    "agy",
+    "gemini",
+    "agent",
+    "bridge",
+    "resume",
+    "cli"
+  ],
+  "author": "harvest",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

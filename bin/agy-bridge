@@ -1,0 +1,275 @@
+#!/usr/bin/env node
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { executeTask, checkSetup } from '../lib/engine.mjs';
+import { getJob, getLatestJob, listJobs } from '../lib/state.mjs';
+import {
+  formatMarkdownReport,
+  formatJobStatus,
+  formatJobList,
+  formatSetupReport
+} from '../lib/render.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Read package.json version
+const pkgPath = path.join(__dirname, '..', 'package.json');
+let packageVersion = '1.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  packageVersion = pkg.version || '1.0.0';
+} catch {
+  // ignore
+}
+
+/**
+ * Print help manual
+ */
+function printHelp() {
+  console.log(`
+agy-bridge v${packageVersion} - Safe, observable bridge to invoke Antigravity CLI (agy) with session resume
+
+USAGE:
+  agy-bridge <command> [options]
+
+COMMANDS:
+  task <prompt>            Execute a task via Antigravity (agy)
+  status [job-id]          Show status of a job (defaults to latest in current workspace)
+  result [job-id]          Print the saved markdown result of a job
+  list                     List recent jobs for current workspace
+  setup                    Check installation, agy CLI health, and configuration
+  help, --help, -h         Show this help screen
+  --version, -v            Show version
+
+TASK OPTIONS:
+  --write                  Allow Antigravity to modify files (enables --dangerously-skip-permissions)
+  --resume [job-id|uuid]   Resume session from a previous job or explicit UUID (defaults to latest)
+  --fresh                  Start a fresh session even if an earlier session exists
+  --model <model>          Specify Antigravity model (e.g. 'gemini-3.8-flash-high', 'gemini-4-argon-high')
+  --effort <effort>        Reasoning effort (low|medium|high|xhigh|max)
+  --mode <mode>            Agent execution mode (accept-edits|auto|plan)
+  --dir <path>             Target workspace directory (default: current working directory)
+  --timeout <seconds>      Timeout in seconds (default: 0 / unlimited)
+  --json                   Output machine-readable JSON result
+
+EXAMPLES:
+  # Read-only architectural analysis (default safe mode)
+  agy-bridge task "Analyze src/auth/jwt.py and verify token refresh security"
+
+  # Implementation or file modifications with --write
+  agy-bridge task "Fix off-by-one error in sliding window index" --write
+
+  # Continue from previous conversation session
+  agy-bridge task "Now write unit tests for the fix" --resume --write
+
+  # Resume a specific job ID
+  agy-bridge task "Can you explain why you chose this data structure?" --resume job-20261110141000-abc
+
+  # List recent jobs
+  agy-bridge list
+`);
+}
+
+/**
+ * Read all input from stdin if piped
+ */
+function readStdin() {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) {
+      return resolve('');
+    }
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => { data += chunk; });
+    process.stdin.on('end', () => resolve(data.trim()));
+    process.stdin.on('error', () => resolve(''));
+  });
+}
+
+/**
+ * Main CLI entrypoint
+ */
+async function main() {
+  const rawArgs = process.argv.slice(2);
+
+  if (rawArgs.length === 0 || rawArgs.includes('--help') || rawArgs.includes('-h') || rawArgs[0] === 'help') {
+    printHelp();
+    process.exit(0);
+  }
+
+  if (rawArgs.includes('--version') || rawArgs.includes('-v')) {
+    console.log(`agy-bridge v${packageVersion}`);
+    process.exit(0);
+  }
+
+  const command = rawArgs[0];
+
+  // 1. SETUP COMMAND
+  if (command === 'setup') {
+    const report = checkSetup();
+    console.log(formatSetupReport(report));
+    process.exit(report.healthy ? 0 : 1);
+  }
+
+  // 2. LIST COMMAND
+  if (command === 'list') {
+    let workspaceRoot = process.cwd();
+    const dirIdx = rawArgs.indexOf('--dir');
+    if (dirIdx !== -1 && rawArgs[dirIdx + 1]) {
+      workspaceRoot = rawArgs[dirIdx + 1];
+    }
+    const allFlag = rawArgs.includes('--all');
+    const jobs = listJobs({ workspaceRoot: allFlag ? null : workspaceRoot, limit: 20 });
+    console.log(formatJobList(jobs));
+    process.exit(0);
+  }
+
+  // 3. STATUS COMMAND
+  if (command === 'status') {
+    let targetId = rawArgs[1];
+    let job = null;
+    if (targetId && !targetId.startsWith('--')) {
+      job = getJob(targetId);
+    } else {
+      let workspaceRoot = process.cwd();
+      const dirIdx = rawArgs.indexOf('--dir');
+      if (dirIdx !== -1 && rawArgs[dirIdx + 1]) {
+        workspaceRoot = rawArgs[dirIdx + 1];
+      }
+      job = getLatestJob({ workspaceRoot });
+    }
+
+    if (!job) {
+      console.error(targetId ? `Error: Job '${targetId}' not found.` : 'Error: No jobs found.');
+      process.exit(1);
+    }
+
+    console.log(formatJobStatus(job));
+    process.exit(0);
+  }
+
+  // 4. RESULT COMMAND
+  if (command === 'result') {
+    let targetId = rawArgs[1];
+    let job = null;
+    if (targetId && !targetId.startsWith('--')) {
+      job = getJob(targetId);
+    } else {
+      let workspaceRoot = process.cwd();
+      const dirIdx = rawArgs.indexOf('--dir');
+      if (dirIdx !== -1 && rawArgs[dirIdx + 1]) {
+        workspaceRoot = rawArgs[dirIdx + 1];
+      }
+      job = getLatestJob({ workspaceRoot });
+    }
+
+    if (!job) {
+      console.error(targetId ? `Error: Job '${targetId}' not found.` : 'Error: No jobs found.');
+      process.exit(1);
+    }
+
+    if (!job.artifact_file || !fs.existsSync(job.artifact_file)) {
+      console.error(`Error: Artifact file for job '${job.id}' was not found.`);
+      process.exit(1);
+    }
+
+    console.log(fs.readFileSync(job.artifact_file, 'utf8'));
+    process.exit(0);
+  }
+
+  // 5. TASK COMMAND
+  if (command === 'task') {
+    const taskArgs = rawArgs.slice(1);
+    let promptParts = [];
+    let write = false;
+    let resume = null;
+    let fresh = false;
+    let model = null;
+    let effort = null;
+    let agyMode = null;
+    let workspaceRoot = process.cwd();
+    let timeoutSec = 0;
+    let outputJson = false;
+
+    for (let i = 0; i < taskArgs.length; i++) {
+      const arg = taskArgs[i];
+      if (arg === '--write') {
+        write = true;
+      } else if (arg === '--fresh') {
+        fresh = true;
+      } else if (arg === '--json') {
+        outputJson = true;
+      } else if (arg === '--resume') {
+        const next = taskArgs[i + 1];
+        if (next && !next.startsWith('--')) {
+          resume = next;
+          i++;
+        } else {
+          resume = true; // Auto-resume latest
+        }
+      } else if (arg === '--model') {
+        model = taskArgs[++i];
+      } else if (arg === '--effort') {
+        effort = taskArgs[++i];
+      } else if (arg === '--mode') {
+        agyMode = taskArgs[++i];
+      } else if (arg === '--dir') {
+        workspaceRoot = taskArgs[++i];
+      } else if (arg === '--timeout') {
+        timeoutSec = Number.parseInt(taskArgs[++i], 10) || 0;
+      } else if (!arg.startsWith('--')) {
+        promptParts.push(arg);
+      }
+    }
+
+    let prompt = promptParts.join(' ').trim();
+    if (!prompt) {
+      const stdinData = await readStdin();
+      if (stdinData) {
+        prompt = stdinData;
+      }
+    }
+
+    if (!prompt) {
+      console.error('Error: No prompt provided. Provide a prompt argument or pipe via stdin.');
+      process.exit(1);
+    }
+
+    try {
+      const result = await executeTask({
+        prompt,
+        write,
+        resume,
+        fresh,
+        model,
+        effort,
+        agyMode,
+        workspaceRoot,
+        timeoutMs: timeoutSec * 1000
+      });
+
+      if (outputJson) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(result.markdown);
+      }
+
+      process.exit(result.exitCode);
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(1);
+    }
+  }
+
+  // Unknown command
+  console.error(`Unknown command: '${command}'. Run 'agy-bridge --help' for usage.`);
+  process.exit(1);
+}
+
+main().catch(err => {
+  console.error(`Fatal: ${err.message}`);
+  process.exit(1);
+});

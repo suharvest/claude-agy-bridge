@@ -1,0 +1,128 @@
+# claude-agy-bridge
+
+Safe, observable bridge to invoke **Antigravity CLI (`agy`)** from **Claude Code** and other agent workflows with session tracking, resume capabilities, and workspace modification auditing.
+
+---
+
+## 🌟 Overview
+
+In agentic collaboration workflows, **Antigravity (Google DeepMind)** and **Claude Code (Anthropic)** offer complementary strengths:
+- `agy-claude-bridge` allows Antigravity agents to dispatch tasks to Claude Code.
+- **`claude-agy-bridge`** provides the reverse bridge: allowing **Claude Code** (and developers) to dispatch tasks to Antigravity, retaining conversational memory (`--resume`), auditing modified files via git status, and enforcing safe read-only execution by default.
+
+---
+
+## 🚀 Key Features
+
+1. **Dual-Agent Synergy**: Call Antigravity from Claude Code as a specialized reasoning or implementation sub-engine.
+2. **Session Continuity & Resume (`--resume`)**: Retain full context across multi-turn exchanges via Antigravity's `--conversation` engine. Auto-resumes the most recent session or targets a specific `job-id`.
+3. **Safe Execution by Default**: Default invocations run in safe read-only mode. Workspace modifications or terminal executions require explicit opt-in via `--write` (`--dangerously-skip-permissions`).
+4. **Git Diff & File Auditing**: Tracks all workspace file changes across turns.
+5. **Claude Code Slash Command (`/agy`)**: Native integration with Claude Code command palette via `~/.claude/commands/agy.md`.
+6. **Zero Dependencies**: Pure Node.js standard library implementation (Node 18+).
+
+---
+
+## 📦 Installation
+
+Run the installation script to link the CLI and skills:
+
+```bash
+cd claude-agy-bridge
+./install.sh
+```
+
+This will automatically:
+- Link the executable `agy-bridge` into `~/.local/bin/agy-bridge`
+- Link the Claude Code skill into `~/.claude/skills/agy-bridge`
+- Link the Antigravity skill into `~/.gemini/antigravity-cli/skills/agy-bridge`
+- Register the `/agy` slash command in `~/.claude/commands/agy.md`
+
+Verify the installation:
+```bash
+agy-bridge setup
+```
+
+---
+
+## 💻 CLI Usage
+
+### 1. Read-Only Codebase Analysis (Default)
+Safe inspection without modifying workspace files:
+```bash
+agy-bridge task "Analyze src/auth/token.ts and inspect expiration renewal edge cases"
+```
+
+### 2. Implementation with Disk Modifications (`--write`)
+Allows Antigravity to create or modify files:
+```bash
+agy-bridge task "Implement a robust token refresh mechanism in src/auth/token.ts" --write
+```
+
+### 3. Resuming a Session (`--resume`)
+Iterate on previous output without losing context:
+```bash
+# Auto-resume the latest session in the current workspace
+agy-bridge task "Add comprehensive unit tests for the token refresh logic" --resume --write
+
+# Or resume a specific Job ID
+agy-bridge task "Can you explain why you chose this backoff strategy?" --resume job-20261110214000-a1b
+```
+
+### 4. Specifying Model & Effort
+```bash
+agy-bridge task "Solve complex graph topological ordering" \
+  --model gemini-4-argon-high \
+  --effort high
+```
+
+### 5. Inspecting Past Jobs
+```bash
+# Check status of the latest job
+agy-bridge status
+
+# List recent jobs
+agy-bridge list
+
+# View the full markdown report of a job
+agy-bridge result job-20261110214000-a1b
+```
+
+---
+
+## 🤖 Using in Claude Code
+
+### Method 1: Claude Code Skill (`agy-bridge`)
+Claude Code will automatically discover and invoke the `agy-bridge` skill whenever complex reasoning or Antigravity delegation is needed:
+
+> *"Use Antigravity to analyze our database connection pooling and optimize it."*
+
+Claude executes:
+```bash
+agy-bridge task "Analyze db/pool.py connection lifecycle"
+```
+
+### Method 2: Claude Code Slash Command (`/agy`)
+You can directly type in Claude Code chat:
+```text
+/agy Analyze src/core/engine.cpp memory layout
+```
+or
+```text
+/agy --resume --write Now add SIMD optimizations
+```
+
+---
+
+## 🛠️ Uninstallation
+
+To remove the links:
+```bash
+./uninstall.sh
+```
+
+---
+
+## 📄 License
+
+MIT
