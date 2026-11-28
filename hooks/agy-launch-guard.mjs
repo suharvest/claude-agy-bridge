@@ -42,6 +42,18 @@ export function isAgyBridgeTaskCommand(command) {
   return AGY_TASK_CMD_RE.test(unquoted);
 }
 
+// A lone `&` (not `&&`, `>&`, `&>`, `<&`, `|&`) backgrounds a job.
+const BACKGROUND_AMP_RE = /(?<![&><|])&(?![&>])/;
+
+/**
+ * True when the command detaches a job with `&` and never waits for it:
+ * the shell exits at once and the harness reports completion too early.
+ */
+export function detachesWithoutWait(command) {
+  const unquoted = command.replace(QUOTED_RE, '""');
+  return BACKGROUND_AMP_RE.test(unquoted) && !/(?:^|[\s;&|(])wait\b/.test(unquoted);
+}
+
 /**
  * Evaluate parsed PreToolUse JSON payload.
  * Returns the JSON string to write to stdout when denying, or null to allow.
@@ -57,10 +69,10 @@ export function evaluateHookInput(payload) {
   if (!toolInput || typeof toolInput !== 'object') {
     return null;
   }
-  if (toolInput.run_in_background === true) {
+  if (!isAgyBridgeTaskCommand(toolInput.command)) {
     return null;
   }
-  if (!isAgyBridgeTaskCommand(toolInput.command)) {
+  if (toolInput.run_in_background === true && !detachesWithoutWait(toolInput.command)) {
     return null;
   }
   return DENY_PAYLOAD;

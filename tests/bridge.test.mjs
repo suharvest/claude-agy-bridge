@@ -613,6 +613,33 @@ const hookCases = [
     expectDecision: 'allow'
   },
   {
+    name: 'run_in_background: true but detached with & and no wait',
+    input: {
+      tool_name: 'Bash',
+      tool_input: { command: 'agy-bridge task x --write > l 2>&1 & echo $!', run_in_background: true }
+    },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'run_in_background: true with a & b & wait',
+    input: {
+      tool_name: 'Bash',
+      tool_input: {
+        command: 'agy-bridge task a > a.log 2>&1 & agy-bridge task b > b.log 2>&1 & wait',
+        run_in_background: true
+      }
+    },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'run_in_background: true with 2>&1 and && only',
+    input: {
+      tool_name: 'Bash',
+      tool_input: { command: 'cd d && agy-bridge task x > l 2>&1', run_in_background: true }
+    },
+    expectDecision: 'allow'
+  },
+  {
     name: 'agy-bridge status subcommand',
     input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge status' } },
     expectDecision: 'allow'
