@@ -713,6 +713,44 @@ for (const tc of hookCases) {
   }
 }
 
+console.log('Test 15: SIGKILL guard for agy / agy-bridge (table-driven, fake ps lookup)');
+{
+  const { sigkillsAgy, evaluateHookInput, KILL_DENY_REASON } = await import(hookPath);
+  const procs = {
+    111: 'node /home/u/.local/bin/agy-bridge task "x" --write',
+    222: '/home/u/.local/bin/agy -p x --output-format json',
+    333: 'sleep 5'
+  };
+  const groups = { 444: '444 /home/u/.local/bin/agy -p x', 555: '555 cargo test' };
+  const lookup = { pid: p => procs[p] || '', group: g => groups[g] || '' };
+  const killCases = [
+    ['kill -9 111 222', true],
+    ['kill -KILL 222', true],
+    ['kill -s KILL 111', true],
+    ['kill -9 -444', true],
+    ['pkill -9 -f "agy-bridge task"', true],
+    ["ps -eo pid,args | grep agy-bridge | awk '{print $1}' | xargs kill -9", true],
+    ['kill -9 $(pgrep -f agy)', true],
+    ['cd d && kill -9 333; echo agy', false],
+    ['kill -9 333', false],
+    ['kill -9 -555', false],
+    ['kill -TERM 111 222', false],
+    ['kill 111', false],
+    ['kill -TERM -444', false],
+    ["cat > n.md <<'EOF'\nkill -9 111 (agy)\nEOF", false]
+  ];
+  for (const [cmd, expected] of killCases) {
+    assert.equal(sigkillsAgy(cmd, lookup), expected, `sigkillsAgy(${JSON.stringify(cmd)}) expected ${expected}`);
+    const out = evaluateHookInput({ tool_name: 'Bash', tool_input: { command: cmd } }, lookup);
+    if (expected) {
+      assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecisionReason, KILL_DENY_REASON);
+    } else {
+      assert.equal(out, null, `expected allow for ${JSON.stringify(cmd)}`);
+    }
+    console.log(`  [PASS] ${expected ? 'deny ' : 'allow'} | ${cmd.replace(/\n/g, '⏎')}`);
+  }
+}
+
 console.log('✅ All unit tests passed successfully!');
 
 // Clean up
