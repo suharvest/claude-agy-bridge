@@ -665,7 +665,7 @@ const hookCases = [
     name: 'chained cd && nohup full-path agy-bridge task',
     input: {
       tool_name: 'Bash',
-      tool_input: { command: 'cd d && nohup /home/u/.local/bin/agy-bridge task x > l 2>&1 & echo $!' }
+      tool_input: { command: 'cd d && nohup /nonexistent/bin/agy-bridge task x > l 2>&1 & echo $!' }
     },
     expectDecision: 'deny'
   },
@@ -705,7 +705,7 @@ const hookCases = [
     input: {
       tool_name: 'Bash',
       tool_input: {
-        command: 'cd d && nohup /home/u/.local/bin/agy-bridge task x',
+        command: 'cd d && nohup /nonexistent/bin/agy-bridge task x',
         run_in_background: true
       }
     },
@@ -816,11 +816,11 @@ console.log('Test 15: SIGKILL guard for agy / agy-bridge (table-driven, fake ps 
 {
   const { sigkillsAgy, evaluateHookInput, KILL_DENY_REASON } = await import(hookPath);
   const procs = {
-    111: 'node /home/u/.local/bin/agy-bridge task "x" --write',
-    222: '/home/u/.local/bin/agy -p x --output-format json',
+    111: 'node /nonexistent/bin/agy-bridge task "x" --write',
+    222: '/nonexistent/bin/agy -p x --output-format json',
     333: 'sleep 5'
   };
-  const groups = { 444: '444 /home/u/.local/bin/agy -p x', 555: '555 cargo test' };
+  const groups = { 444: '444 /nonexistent/bin/agy -p x', 555: '555 cargo test' };
   const lookup = { pid: p => procs[p] || '', group: g => groups[g] || '' };
   const killCases = [
     ['kill -9 111 222', true],
@@ -847,6 +847,141 @@ console.log('Test 15: SIGKILL guard for agy / agy-bridge (table-driven, fake ps 
       assert.equal(out, null, `expected allow for ${JSON.stringify(cmd)}`);
     }
     console.log(`  [PASS] ${expected ? 'deny ' : 'allow'} | ${cmd.replace(/\n/g, '⏎')}`);
+  }
+}
+
+// 16. install.sh / uninstall.sh isolated path configuration
+console.log('Test 16: install.sh / uninstall.sh isolated path configuration');
+{
+  const repoRoot = path.resolve(__dirname, '..');
+  const installScript = path.join(repoRoot, 'install.sh');
+  const uninstallScript = path.join(repoRoot, 'uninstall.sh');
+
+  function lstatExists(p) {
+    try {
+      fs.lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cleanEnv(overrides) {
+    const env = { ...process.env };
+    delete env.PREFIX;
+    delete env.CLAUDE_CONFIG_DIR;
+    delete env.AGY_BRIDGE_SKILL_DIRS;
+    delete env.AGY_BRIDGE_BIN_DIR;
+    return { ...env, ...overrides };
+  }
+
+  // Case A: Explicit overrides (HOME, CLAUDE_CONFIG_DIR, AGY_BRIDGE_SKILL_DIRS, AGY_BRIDGE_BIN_DIR)
+  const customRoot = path.join(testDir, 'install-custom');
+  const customHome = path.join(customRoot, 'home');
+  const customClaudeDir = path.join(customHome, 'my-claude');
+  const skillDirA = path.join(customHome, 'skills-a');
+  const skillDirB = path.join(customHome, 'skills-b');
+  const customBinDir = path.join(customHome, 'my-bin');
+  const customStateDir = path.join(customHome, 'state');
+  const customXdgConfig = path.join(customHome, '.config');
+  fs.mkdirSync(customHome, { recursive: true });
+
+  const customEnv = cleanEnv({
+    HOME: customHome,
+    CLAUDE_CONFIG_DIR: customClaudeDir,
+    AGY_BRIDGE_SKILL_DIRS: `${skillDirA}:${skillDirB}`,
+    AGY_BRIDGE_BIN_DIR: customBinDir,
+    AGY_BIN: defaultStubPath,
+    CLAUDE_AGY_STATE_DIR: customStateDir,
+    XDG_CONFIG_HOME: customXdgConfig
+  });
+
+  const installRes = spawnSync('bash', [installScript], {
+    cwd: repoRoot,
+    env: customEnv,
+    encoding: 'utf8'
+  });
+  assert.equal(installRes.status, 0, `install.sh failed: stdout=${installRes.stdout}\nstderr=${installRes.stderr}`);
+
+  const expectedLinks = [
+    { link: path.join(customBinDir, 'agy-bridge'), target: path.join(repoRoot, 'bin', 'agy-bridge') },
+    { link: path.join(skillDirA, 'agy-bridge'), target: path.join(repoRoot, 'skills', 'agy-bridge') },
+    { link: path.join(skillDirB, 'agy-bridge'), target: path.join(repoRoot, 'skills', 'agy-bridge') },
+    { link: path.join(customClaudeDir, 'commands', 'agy.md'), target: path.join(repoRoot, 'commands', 'agy.md') },
+    { link: path.join(customClaudeDir, 'hooks', 'agy-launch-guard.mjs'), target: path.join(repoRoot, 'hooks', 'agy-launch-guard.mjs') }
+  ];
+
+  for (const { link, target } of expectedLinks) {
+    assert.ok(lstatExists(link), `Expected symlink to exist: ${link}`);
+    assert.ok(fs.lstatSync(link).isSymbolicLink(), `Expected symlink: ${link}`);
+    assert.equal(fs.readlinkSync(link), target, `Unexpected symlink target for ${link}`);
+    assert.ok(link.startsWith(customHome + path.sep), `Link must be inside temp HOME: ${link}`);
+    console.log(`  [CREATED] ${path.relative(customHome, link)} -> ${path.relative(repoRoot, target)}`);
+  }
+
+  // Hook registration hint uses $CLAUDE_HOME
+  assert.ok(
+    installRes.stdout.includes(`node ${customClaudeDir}/hooks/agy-launch-guard.mjs`),
+    'install.sh hook hint must use $CLAUDE_HOME for hook path'
+  );
+  assert.ok(
+    installRes.stdout.includes(`${customClaudeDir}/settings.json`),
+    'install.sh hook hint must use $CLAUDE_HOME for settings.json'
+  );
+
+  // Default locations inside customHome were NOT written when overridden
+  assert.ok(!lstatExists(path.join(customHome, '.claude')), 'Default .claude must not be created when CLAUDE_CONFIG_DIR is set');
+  assert.ok(!lstatExists(path.join(customHome, '.gemini')), '.gemini must not be created');
+  assert.ok(!lstatExists(path.join(customHome, '.local')), 'Default .local must not be created when AGY_BRIDGE_BIN_DIR is set');
+
+  const uninstallRes = spawnSync('bash', [uninstallScript], {
+    cwd: repoRoot,
+    env: customEnv,
+    encoding: 'utf8'
+  });
+  assert.equal(uninstallRes.status, 0, `uninstall.sh failed: stdout=${uninstallRes.stdout}\nstderr=${uninstallRes.stderr}`);
+
+  for (const { link } of expectedLinks) {
+    assert.ok(!lstatExists(link), `Expected symlink to be removed after uninstall: ${link}`);
+    console.log(`  [REMOVED] ${path.relative(customHome, link)}`);
+  }
+
+  // Case B: Defaults under isolated temp HOME (no override vars)
+  const defaultHome = path.join(testDir, 'install-default-home');
+  fs.mkdirSync(defaultHome, { recursive: true });
+  const defaultEnv = cleanEnv({
+    HOME: defaultHome,
+    AGY_BIN: defaultStubPath,
+    CLAUDE_AGY_STATE_DIR: path.join(defaultHome, 'state'),
+    XDG_CONFIG_HOME: path.join(defaultHome, '.config')
+  });
+
+  const defInstall = spawnSync('bash', [installScript], {
+    cwd: repoRoot,
+    env: defaultEnv,
+    encoding: 'utf8'
+  });
+  assert.equal(defInstall.status, 0, `default install.sh failed: ${defInstall.stderr}`);
+
+  const defaultLinks = [
+    path.join(defaultHome, '.local', 'bin', 'agy-bridge'),
+    path.join(defaultHome, '.claude', 'skills', 'agy-bridge'),
+    path.join(defaultHome, '.claude', 'commands', 'agy.md'),
+    path.join(defaultHome, '.claude', 'hooks', 'agy-launch-guard.mjs')
+  ];
+  for (const link of defaultLinks) {
+    assert.ok(lstatExists(link) && fs.lstatSync(link).isSymbolicLink(), `Expected default symlink: ${link}`);
+  }
+  assert.ok(!lstatExists(path.join(defaultHome, '.gemini')), 'Default install must not touch .gemini');
+
+  const defUninstall = spawnSync('bash', [uninstallScript], {
+    cwd: repoRoot,
+    env: defaultEnv,
+    encoding: 'utf8'
+  });
+  assert.equal(defUninstall.status, 0, `default uninstall.sh failed: ${defUninstall.stderr}`);
+  for (const link of defaultLinks) {
+    assert.ok(!lstatExists(link), `Expected default symlink removed: ${link}`);
   }
 }
 

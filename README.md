@@ -35,13 +35,35 @@ cd claude-agy-bridge
 This will automatically:
 - Link the executable `agy-bridge` into `~/.local/bin/agy-bridge`
 - Link the Claude Code skill into `~/.claude/skills/agy-bridge`
-- Link the Antigravity skill into `~/.gemini/antigravity-cli/skills/agy-bridge`
 - Register the `/agy` slash command in `~/.claude/commands/agy.md`
+- Link the PreToolUse launch guard hook into `~/.claude/hooks/agy-launch-guard.mjs`
 
 Verify the installation:
 ```bash
 agy-bridge setup
 ```
+
+---
+
+## ⚙️ Configuration
+
+All runtime and installer paths can be overridden with environment variables:
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `AGY_BIN` | Explicit path to the `agy` binary (checked before `PATH` and `AGY_BRIDGE_SEARCH_PATH`) | Unset |
+| `AGY_BRIDGE_SEARCH_PATH` | `path.delimiter`-separated (`:` on Unix, `;` on Windows) fallback directories searched for `agy` when not found via `AGY_BIN` or `PATH` | `~/.local/bin:/usr/local/bin:/usr/bin` |
+| `AGY_BRIDGE_SETPRIV` | Controls Linux `setpriv --pdeathsig TERM` wrapping: set to `off`/`0`/`false` to disable, or a file path to use that binary if it exists; when unset, searches `PATH` for `setpriv` on Linux only | `setpriv` in `PATH` (Linux only) |
+| `CLAUDE_AGY_STATE_DIR` | Directory for persisted job records (`jobs/`) and Markdown artifacts (`artifacts/`) | `${XDG_CONFIG_HOME:-~/.config}/claude-agy-bridge` |
+| `CLAUDE_CONFIG_DIR` | Base Claude Code config directory used by `install.sh` and `uninstall.sh` for `commands/`, `hooks/`, and default `skills/` | `~/.claude` |
+| `AGY_BRIDGE_SKILL_DIRS` | Colon-separated list of skill target directories for `install.sh` and `uninstall.sh` | `$CLAUDE_CONFIG_DIR/skills` (`~/.claude/skills`) |
+| `AGY_BRIDGE_BIN_DIR` / `PREFIX` | Target directory for the `agy-bridge` symlink (`AGY_BRIDGE_BIN_DIR` takes precedence; otherwise `$PREFIX/bin` when `PREFIX` is set) | `~/.local/bin` |
+
+Example: install the skill into multiple directories (e.g., Claude Code and Antigravity CLI):
+```bash
+AGY_BRIDGE_SKILL_DIRS="$HOME/.claude/skills:$HOME/.gemini/antigravity-cli/skills" ./install.sh
+```
+Pass the same environment variables to `./uninstall.sh` when removing custom-location links.
 
 ---
 
