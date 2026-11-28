@@ -366,6 +366,184 @@ try {
   process.env.CLAUDE_AGY_STATE_DIR = prevStateEnv;
 }
 
+// 12. Signal handling & process group cleanup (SIGTERM, SIGINT, SIGHUP, TIMEOUT)
+console.log('Test 12: Signal handling & process group cleanup (TERM/INT/HUP/TIMEOUT)');
+const sleepStubPath = path.join(testDir, 'agy-stub-sleep.sh');
+fs.writeFileSync(
+  sleepStubPath,
+  `#!/usr/bin/env bash
+sleep 300 &
+sleep_pid=$!
+printf '%s %s\n' "$$" "$sleep_pid" > "\${STUB_PID_FILE}.tmp"
+mv "\${STUB_PID_FILE}.tmp" "\${STUB_PID_FILE}"
+sleep 300
+`,
+  { mode: 0o755 }
+);
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+async function waitForFile(filePath, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) {
+      return fs.readFileSync(filePath, 'utf8').trim();
+    }
+    await new Promise(r => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out waiting for ${filePath}`);
+}
+
+async function waitForPidDead(pid, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  return !isPidAlive(pid);
+}
+
+async function runSignalCase({ name, signalToSend, timeoutSec, expectedExitCode, expectedStatus }) {
+  const caseStateDir = path.join(testDir, `sig-state-${name}`);
+  fs.mkdirSync(caseStateDir, { recursive: true });
+  const pidFile = path.join(testDir, `pids-${name}.txt`);
+  const cliArgs = [binPath, 'task', `sig-${name}`, '--dir', dummyWorkspace];
+  if (timeoutSec) {
+    cliArgs.push('--timeout', String(timeoutSec));
+  }
+
+  let stubPid = null;
+  let sleepPid = null;
+  const child = spawn(process.execPath, cliArgs, {
+    env: {
+      ...process.env,
+      CLAUDE_AGY_STATE_DIR: caseStateDir,
+      AGY_BIN: sleepStubPath,
+      STUB_PID_FILE: pidFile
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', d => { stdout += d.toString('utf8'); });
+  child.stderr.on('data', d => { stderr += d.toString('utf8'); });
+
+  const closePromise = new Promise(resolve => {
+    child.on('close', (code, sig) => resolve({ code, sig }));
+  });
+
+  try {
+    const pidLine = await waitForFile(pidFile, 5000);
+    [stubPid, sleepPid] = pidLine.split(/\s+/).map(v => Number.parseInt(v, 10));
+    assert.ok(Number.isInteger(stubPid) && stubPid > 0, `${name}: valid stubPid`);
+    assert.ok(Number.isInteger(sleepPid) && sleepPid > 0, `${name}: valid sleepPid`);
+    assert.ok(isPidAlive(stubPid), `${name}: stubPid should be alive before stop`);
+    assert.ok(isPidAlive(sleepPid), `${name}: sleepPid should be alive before stop`);
+
+    if (signalToSend) {
+      process.kill(child.pid, signalToSend);
+    }
+
+    const { code, sig } = await closePromise;
+    assert.equal(sig, null, `${name}: bridge should exit cleanly with code, not raw signal ${sig}`);
+    assert.equal(code, expectedExitCode, `${name}: expected exit ${expectedExitCode}, got ${code}; stderr=${stderr}`);
+    assert.ok(stdout.includes('Antigravity Bridge Execution Summary'), `${name}: stdout should contain markdown summary`);
+
+    const stubDead = await waitForPidDead(stubPid, 1000);
+    const sleepDead = await waitForPidDead(sleepPid, 1000);
+    assert.ok(stubDead, `${name}: stub process ${stubPid} must be dead`);
+    assert.ok(sleepDead, `${name}: sleep child ${sleepPid} must be dead`);
+
+    const jobFiles = fs.readdirSync(path.join(caseStateDir, 'jobs')).filter(f => f.endsWith('.json'));
+    assert.equal(jobFiles.length, 1, `${name}: expected 1 job file`);
+    const savedJob = JSON.parse(fs.readFileSync(path.join(caseStateDir, 'jobs', jobFiles[0]), 'utf8'));
+    assert.equal(savedJob.status, expectedStatus, `${name}: expected status ${expectedStatus}, got ${savedJob.status}`);
+    assert.equal(savedJob.exit_code, expectedExitCode, `${name}: saved exit_code mismatch`);
+    assert.ok(savedJob.artifact_file && fs.existsSync(savedJob.artifact_file), `${name}: artifact must exist`);
+  } finally {
+    // Safety cleanup strictly for PIDs created by this test case
+    for (const pid of [sleepPid, stubPid, child.pid]) {
+      if (pid && isPidAlive(pid)) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+await Promise.all([
+  runSignalCase({
+    name: 'term',
+    signalToSend: 'SIGTERM',
+    expectedExitCode: 128 + os.constants.signals.SIGTERM,
+    expectedStatus: 'KILLED'
+  }),
+  runSignalCase({
+    name: 'int',
+    signalToSend: 'SIGINT',
+    expectedExitCode: 128 + os.constants.signals.SIGINT,
+    expectedStatus: 'KILLED'
+  }),
+  runSignalCase({
+    name: 'hup',
+    signalToSend: 'SIGHUP',
+    expectedExitCode: 128 + os.constants.signals.SIGHUP,
+    expectedStatus: 'KILLED'
+  }),
+  runSignalCase({
+    name: 'timeout',
+    timeoutSec: 1,
+    expectedExitCode: 124,
+    expectedStatus: 'TIMEOUT'
+  })
+]);
+
+// 13. Normal exit cleans up lingering process group descendants
+console.log('Test 13: Normal exit cleans up lingering process group descendants');
+const orphanStateDir = path.join(testDir, 'orphan-state');
+fs.mkdirSync(orphanStateDir, { recursive: true });
+const orphanPidFile = path.join(testDir, 'orphan-pid.txt');
+const orphanStubPath = path.join(testDir, 'agy-stub-orphan.sh');
+fs.writeFileSync(
+  orphanStubPath,
+  `#!/usr/bin/env bash
+sleep 300 </dev/null >/dev/null 2>&1 &
+sleep_pid=$!
+printf '%s\n' "$sleep_pid" > "\${STUB_PID_FILE}.tmp"
+mv "\${STUB_PID_FILE}.tmp" "\${STUB_PID_FILE}"
+printf '{"response":"ok-orphan-cleanup","conversation_id":"c-orphan","status":"SUCCESS"}\n'
+exit 0
+`,
+  { mode: 0o755 }
+);
+const orphanRes = spawnSync(process.execPath, [binPath, 'task', 'orphan-test', '--dir', dummyWorkspace], {
+  env: {
+    ...process.env,
+    CLAUDE_AGY_STATE_DIR: orphanStateDir,
+    AGY_BIN: orphanStubPath,
+    STUB_PID_FILE: orphanPidFile
+  },
+  encoding: 'utf8'
+});
+assert.equal(orphanRes.status, 0, `Expected exit 0, got ${orphanRes.status}; stderr=${orphanRes.stderr}`);
+assert.ok(orphanRes.stdout.includes('ok-orphan-cleanup'));
+const orphanSleepPid = Number.parseInt(fs.readFileSync(orphanPidFile, 'utf8').trim(), 10);
+try {
+  const orphanDead = await waitForPidDead(orphanSleepPid, 2000);
+  assert.ok(orphanDead, `Lingering descendant ${orphanSleepPid} should be terminated on normal exit`);
+} finally {
+  if (orphanSleepPid && isPidAlive(orphanSleepPid)) {
+    try { process.kill(orphanSleepPid, 'SIGKILL'); } catch { /* ignore */ }
+  }
+}
+
 console.log('✅ All unit tests passed successfully!');
 
 // Clean up

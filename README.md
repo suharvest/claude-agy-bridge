@@ -88,6 +88,15 @@ agy-bridge list
 agy-bridge result job-20261110214000-a1b
 ```
 
+### 6. Stopping a Running Task
+To stop a running `agy-bridge task` cleanly, send `SIGTERM` to the `agy-bridge` process (or `kill -TERM -<pgid>`):
+```bash
+kill -TERM <bridge-pid>
+# or kill the entire process group
+kill -TERM -<pgid>
+```
+`agy-bridge` forwards `SIGTERM` / `SIGINT` / `SIGHUP` to the dedicated `agy` process group (escalating to `SIGKILL` after 5 seconds if any child remains), marks the job `KILLED`, writes the artifact, and exits with `128 + signal`. Do **not** use `SIGKILL` (`kill -9`) on `agy-bridge`, otherwise the `agy` process group (including MCP servers or child processes) will become orphaned.
+
 ---
 
 ## 🤖 Using in Claude Code
