@@ -57,6 +57,8 @@ const {
 const {
   parseAgyOutput,
   findAgyBin,
+  resolveSetpriv,
+  agyCommand,
   checkSetup
 } = await import('../lib/engine.mjs');
 
@@ -68,11 +70,108 @@ const {
 
 console.log('🧪 Running claude-agy-bridge tests...');
 
-// 1. Binary discovery
-console.log('Test 1: Binary Discovery');
+// 1. Binary discovery & AGY_BRIDGE_SEARCH_PATH
+console.log('Test 1: Binary Discovery & AGY_BRIDGE_SEARCH_PATH');
 const bin = findAgyBin();
 assert.ok(bin, 'Should find agy binary');
 assert.ok(fs.existsSync(bin), 'Binary path should exist');
+
+{
+  const emptyPathDir = path.join(testDir, 'empty-path');
+  const searchDir = path.join(testDir, 'custom-search-dir');
+  const pathAgyDir = path.join(testDir, 'path-agy-dir');
+  fs.mkdirSync(emptyPathDir, { recursive: true });
+  fs.mkdirSync(searchDir, { recursive: true });
+  fs.mkdirSync(pathAgyDir, { recursive: true });
+
+  const searchStub = path.join(searchDir, 'agy');
+  const pathStub = path.join(pathAgyDir, 'agy');
+  fs.writeFileSync(searchStub, '#!/usr/bin/env bash\necho "search-agy"\n', { mode: 0o755 });
+  fs.writeFileSync(pathStub, '#!/usr/bin/env bash\necho "path-agy"\n', { mode: 0o755 });
+
+  const origAgyBin = process.env.AGY_BIN;
+  const origPath = process.env.PATH;
+  const origSearchPath = process.env.AGY_BRIDGE_SEARCH_PATH;
+  try {
+    // AGY_BRIDGE_SEARCH_PATH finds stub when AGY_BIN is unset and PATH has no agy
+    delete process.env.AGY_BIN;
+    process.env.PATH = emptyPathDir;
+    process.env.AGY_BRIDGE_SEARCH_PATH = `${path.join(testDir, 'missing-dir')}${path.delimiter}${searchDir}`;
+    assert.equal(findAgyBin(), searchStub, 'Should find agy stub via AGY_BRIDGE_SEARCH_PATH');
+
+    // PATH takes precedence over AGY_BRIDGE_SEARCH_PATH
+    process.env.PATH = pathAgyDir;
+    assert.equal(findAgyBin(), pathStub, 'PATH should take precedence over AGY_BRIDGE_SEARCH_PATH');
+
+    // AGY_BIN takes precedence over PATH and AGY_BRIDGE_SEARCH_PATH
+    process.env.AGY_BIN = defaultStubPath;
+    assert.equal(findAgyBin(), defaultStubPath, 'AGY_BIN should take highest precedence');
+
+    // Clearing AGY_BRIDGE_SEARCH_PATH falls back to default locations without throwing
+    delete process.env.AGY_BIN;
+    process.env.PATH = emptyPathDir;
+    delete process.env.AGY_BRIDGE_SEARCH_PATH;
+    const fallbackUnset = findAgyBin();
+    assert.ok(fallbackUnset === null || fs.existsSync(fallbackUnset), 'Fallback (unset) must return existing path or null');
+
+    process.env.AGY_BRIDGE_SEARCH_PATH = '';
+    const fallbackEmpty = findAgyBin();
+    assert.ok(fallbackEmpty === null || fs.existsSync(fallbackEmpty), 'Fallback (empty) must return existing path or null');
+  } finally {
+    if (origAgyBin === undefined) delete process.env.AGY_BIN; else process.env.AGY_BIN = origAgyBin;
+    if (origPath === undefined) delete process.env.PATH; else process.env.PATH = origPath;
+    if (origSearchPath === undefined) delete process.env.AGY_BRIDGE_SEARCH_PATH; else process.env.AGY_BRIDGE_SEARCH_PATH = origSearchPath;
+  }
+}
+
+// 1b. setpriv configuration (AGY_BRIDGE_SETPRIV & PATH lookup)
+console.log('Test 1b: setpriv configuration');
+{
+  const fakeSetprivDir = path.join(testDir, 'fake-setpriv-dir');
+  const emptyDir = path.join(testDir, 'empty-setpriv-path');
+  fs.mkdirSync(fakeSetprivDir, { recursive: true });
+  fs.mkdirSync(emptyDir, { recursive: true });
+  const fakeSetpriv = path.join(fakeSetprivDir, 'setpriv');
+  fs.writeFileSync(fakeSetpriv, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+
+  const origSetpriv = process.env.AGY_BRIDGE_SETPRIV;
+  try {
+    // off / 0 / false disables setpriv wrapper
+    for (const disabledVal of ['off', 'OFF', '0', 'false', 'False']) {
+      process.env.AGY_BRIDGE_SETPRIV = disabledVal;
+      assert.equal(resolveSetpriv(process.env, 'linux'), null, `AGY_BRIDGE_SETPRIV=${disabledVal} must disable setpriv`);
+      assert.deepEqual(
+        agyCommand('/nonexistent/agy', ['-p', 'hi'], process.env, 'linux'),
+        ['/nonexistent/agy', ['-p', 'hi']],
+        `agyCommand must not wrap with setpriv when AGY_BRIDGE_SETPRIV=${disabledVal}`
+      );
+    }
+
+    // Explicit path uses that binary when it exists
+    process.env.AGY_BRIDGE_SETPRIV = fakeSetpriv;
+    assert.equal(resolveSetpriv(process.env, 'linux'), fakeSetpriv);
+    assert.deepEqual(
+      agyCommand('/nonexistent/agy', ['-p', 'hi'], process.env, 'linux'),
+      [fakeSetpriv, ['--pdeathsig', 'TERM', '--', '/nonexistent/agy', '-p', 'hi']]
+    );
+
+    // Explicit nonexistent path disables setpriv (does not fall back to PATH)
+    process.env.AGY_BRIDGE_SETPRIV = path.join(testDir, 'no-such-setpriv');
+    assert.equal(resolveSetpriv({ AGY_BRIDGE_SETPRIV: process.env.AGY_BRIDGE_SETPRIV, PATH: fakeSetprivDir }, 'linux'), null);
+
+    // Unset looks up setpriv in PATH on Linux only
+    delete process.env.AGY_BRIDGE_SETPRIV;
+    assert.equal(resolveSetpriv({ PATH: fakeSetprivDir }, 'linux'), fakeSetpriv);
+    assert.equal(resolveSetpriv({ PATH: emptyDir }, 'linux'), null);
+    assert.equal(resolveSetpriv({ PATH: fakeSetprivDir }, 'darwin'), null);
+    assert.deepEqual(
+      agyCommand('/nonexistent/agy', ['-p', 'hi'], { PATH: fakeSetprivDir }, 'darwin'),
+      ['/nonexistent/agy', ['-p', 'hi']]
+    );
+  } finally {
+    if (origSetpriv === undefined) delete process.env.AGY_BRIDGE_SETPRIV; else process.env.AGY_BRIDGE_SETPRIV = origSetpriv;
+  }
+}
 
 // 2. Output parsing
 console.log('Test 2: Output Parsing');
