@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -188,22 +188,183 @@ try {
   fs.chmodSync(roStateDir, 0o700);
 }
 
-// 8. Result preservation when job state is lost mid-flight (updateJob throws)
-console.log('Test 8: Result preservation when job record is missing during updateJob');
-const lostStateDir = path.join(testDir, 'lost-state');
-fs.mkdirSync(lostStateDir, { recursive: true });
-const lostRes = spawnSync(process.execPath, [binPath, 'task', 'lost-job', '--dir', dummyWorkspace], {
+// 8. updateJob upsert with seed when job file disappears mid-flight
+console.log('Test 8: updateJob upsert with seed when job file is removed mid-flight');
+const upsertStateDir = path.join(testDir, 'upsert-state');
+fs.mkdirSync(upsertStateDir, { recursive: true });
+const removeAllJobsStub = path.join(testDir, 'agy-stub-rm.sh');
+fs.writeFileSync(
+  removeAllJobsStub,
+  `#!/usr/bin/env bash
+rm -f "\${CLAUDE_AGY_STATE_DIR}/jobs/"*.json
+printf '{"response":"stub-resp-upserted","conversation_id":"conv-upserted","status":"SUCCESS"}\n'
+`,
+  { mode: 0o755 }
+);
+const upsertRes = spawnSync(process.execPath, [binPath, 'task', 'upsert-job', '--dir', dummyWorkspace], {
   env: {
     ...process.env,
-    CLAUDE_AGY_STATE_DIR: lostStateDir,
-    AGY_BIN: defaultStubPath,
-    STUB_DELETE_STATE: path.join(lostStateDir, 'jobs.json')
+    CLAUDE_AGY_STATE_DIR: upsertStateDir,
+    AGY_BIN: removeAllJobsStub
   },
   encoding: 'utf8'
 });
-assert.equal(lostRes.status, 0, `Expected exit 0, got ${lostRes.status}; stderr=${lostRes.stderr}`);
-assert.ok(lostRes.stdout.includes('stub-resp-lost-job'), 'stdout must preserve agy response even if updateJob throws');
-assert.ok(lostRes.stderr.includes('agy-bridge: warning:'), 'stderr must log warning on updateJob failure');
+assert.equal(upsertRes.status, 0, `Expected exit 0, got ${upsertRes.status}; stderr=${upsertRes.stderr}`);
+assert.ok(upsertRes.stdout.includes('stub-resp-upserted'), 'stdout must contain agy response');
+assert.equal(upsertRes.stderr.trim(), '', 'upsert should succeed cleanly without warning');
+const prevStateEnv = process.env.CLAUDE_AGY_STATE_DIR;
+process.env.CLAUDE_AGY_STATE_DIR = upsertStateDir;
+try {
+  const recovered = listJobs({ workspaceRoot: dummyWorkspace, limit: 10 });
+  assert.equal(recovered.length, 1, 'upserted job must be persisted to per-job file');
+  assert.equal(recovered[0].status, 'SUCCESS');
+  assert.equal(recovered[0].agy_conversation_id, 'conv-upserted');
+} finally {
+  process.env.CLAUDE_AGY_STATE_DIR = prevStateEnv;
+}
+
+// 9. Legacy jobs.json read-only compatibility & lazy migration
+console.log('Test 9: Legacy jobs.json compatibility & lazy migration');
+const legacyStateDir = path.join(testDir, 'legacy-state');
+fs.mkdirSync(legacyStateDir, { recursive: true });
+const legacyJobsFile = path.join(legacyStateDir, 'jobs.json');
+const legacyPayload = JSON.stringify(
+  {
+    version: 1,
+    jobs: [
+      {
+        id: 'job-20260101000000-leg001',
+        mode: 'task',
+        prompt: 'Legacy job 1',
+        write: false,
+        workspace_root: dummyWorkspace,
+        agy_conversation_id: 'conv-legacy-1',
+        status: 'PENDING',
+        created_at: '2026-01-01T00:00:00.000Z'
+      },
+      {
+        id: 'job-20260101000001-leg002',
+        mode: 'task',
+        prompt: 'Legacy job 2',
+        write: false,
+        workspace_root: dummyWorkspace,
+        agy_conversation_id: 'conv-legacy-2',
+        status: 'SUCCESS',
+        created_at: '2026-01-01T00:00:01.000Z'
+      }
+    ]
+  },
+  null,
+  2
+);
+fs.writeFileSync(legacyJobsFile, legacyPayload, 'utf8');
+process.env.CLAUDE_AGY_STATE_DIR = legacyStateDir;
+try {
+  const before = listJobs({ workspaceRoot: dummyWorkspace, limit: 10 });
+  assert.equal(before.length, 2);
+  assert.equal(before[0].id, 'job-20260101000001-leg002');
+  assert.equal(before[1].id, 'job-20260101000000-leg001');
+
+  // Update legacy job -> lazily writes per-job file, leaves legacy jobs.json untouched
+  updateJob('job-20260101000000-leg001', { status: 'SUCCESS' });
+  assert.equal(fs.readFileSync(legacyJobsFile, 'utf8'), legacyPayload, 'legacy jobs.json must not be modified');
+  assert.ok(fs.existsSync(path.join(legacyStateDir, 'jobs', 'job-20260101000000-leg001.json')));
+  assert.equal(getJob('job-20260101000000-leg001').status, 'SUCCESS', 'per-job file must take precedence');
+  assert.equal(listJobs({ workspaceRoot: dummyWorkspace, limit: 10 }).length, 2, 'merged list must deduplicate same ID');
+} finally {
+  process.env.CLAUDE_AGY_STATE_DIR = prevStateEnv;
+}
+
+// 10. Retention policy: prune >200 terminal per-job files only; keep PENDING and artifacts
+console.log('Test 10: Retention policy (>200 jobs, terminal only, artifacts preserved)');
+const pruneStateDir = path.join(testDir, 'prune-state');
+fs.mkdirSync(path.join(pruneStateDir, 'jobs'), { recursive: true });
+fs.mkdirSync(path.join(pruneStateDir, 'artifacts'), { recursive: true });
+// Seed 202 older jobs directly: oldest is PENDING, second-oldest is SUCCESS with artifact, next 200 are SUCCESS
+const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
+for (let i = 0; i < 202; i++) {
+  const id = `job-20260601000000-${String(i).padStart(6, '0')}`;
+  const status = i === 0 ? 'PENDING' : 'SUCCESS';
+  const rec = {
+    id,
+    mode: 'task',
+    prompt: `p-${i}`,
+    write: false,
+    workspace_root: dummyWorkspace,
+    agy_conversation_id: `c-${i}`,
+    status,
+    created_at: new Date(baseMs + i * 1000).toISOString()
+  };
+  fs.writeFileSync(path.join(pruneStateDir, 'jobs', `${id}.json`), JSON.stringify(rec), 'utf8');
+}
+const prunedArtifact = path.join(pruneStateDir, 'artifacts', 'job-20260601000000-000001.md');
+fs.writeFileSync(prunedArtifact, '# artifact', 'utf8');
+process.env.CLAUDE_AGY_STATE_DIR = pruneStateDir;
+try {
+  // Creating one more job triggers pruning (total 203 -> index 200..202 are i=2, i=1, i=0)
+  createJob({ mode: 'task', prompt: 'newest', workspaceRoot: dummyWorkspace });
+  assert.ok(fs.existsSync(path.join(pruneStateDir, 'jobs', 'job-20260601000000-000000.json')), 'PENDING job beyond 200 must NOT be pruned');
+  assert.ok(!fs.existsSync(path.join(pruneStateDir, 'jobs', 'job-20260601000000-000001.json')), 'terminal job beyond 200 must be pruned');
+  assert.ok(!fs.existsSync(path.join(pruneStateDir, 'jobs', 'job-20260601000000-000002.json')), 'terminal job beyond 200 must be pruned');
+  assert.ok(fs.existsSync(path.join(pruneStateDir, 'jobs', 'job-20260601000000-000003.json')), 'job within top 200 must remain');
+  assert.ok(fs.existsSync(prunedArtifact), 'artifact must NOT be deleted when job file is pruned');
+} finally {
+  process.env.CLAUDE_AGY_STATE_DIR = prevStateEnv;
+}
+
+// 11. Concurrency test: N=10 simultaneous agy-bridge task processes sharing one state dir
+console.log('Test 11: Concurrency test (N=10 simultaneous agy-bridge tasks)');
+const concStateDir = path.join(testDir, 'conc-state');
+fs.mkdirSync(concStateDir, { recursive: true });
+const concStubPath = path.join(testDir, 'agy-stub-conc.sh');
+fs.writeFileSync(
+  concStubPath,
+  `#!/usr/bin/env bash
+prompt=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-p" ]]; then
+    prompt="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+sleep 0.15
+printf '{"response":"ok-%s","conversation_id":"c-%s","status":"SUCCESS"}\n' "$prompt" "$prompt"
+`,
+  { mode: 0o755 }
+);
+const N = 10;
+const concProcs = Array.from({ length: N }, (_, i) => new Promise((resolve) => {
+  const n = i + 1;
+  const child = spawn(process.execPath, [binPath, 'task', String(n), '--dir', dummyWorkspace], {
+    env: { ...process.env, CLAUDE_AGY_STATE_DIR: concStateDir, AGY_BIN: concStubPath },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', d => { stdout += d.toString('utf8'); });
+  child.stderr.on('data', d => { stderr += d.toString('utf8'); });
+  child.on('close', (code) => resolve({ n, code, stdout, stderr }));
+}));
+const concResults = await Promise.all(concProcs);
+for (const r of concResults) {
+  assert.equal(r.code, 0, `Concurrent task ${r.n} failed with exit ${r.code}: ${r.stderr}`);
+  assert.ok(r.stdout.includes(`ok-${r.n}`), `Concurrent task ${r.n} stdout missing ok-${r.n}`);
+}
+process.env.CLAUDE_AGY_STATE_DIR = concStateDir;
+try {
+  const concJobs = listJobs({ workspaceRoot: dummyWorkspace, limit: 50 });
+  assert.equal(concJobs.length, N, `Expected ${N} job records, got ${concJobs.length}`);
+  for (const j of concJobs) {
+    assert.equal(j.status, 'SUCCESS', `Job ${j.id} expected SUCCESS, got ${j.status}`);
+    assert.ok(j.artifact_file && fs.existsSync(j.artifact_file), `Artifact missing for job ${j.id}`);
+  }
+  const artifacts = fs.readdirSync(path.join(concStateDir, 'artifacts')).filter(f => f.endsWith('.md'));
+  assert.equal(artifacts.length, N, `Expected ${N} artifact files, got ${artifacts.length}`);
+} finally {
+  process.env.CLAUDE_AGY_STATE_DIR = prevStateEnv;
+}
 
 console.log('✅ All unit tests passed successfully!');
 
