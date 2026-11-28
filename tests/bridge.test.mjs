@@ -640,6 +640,22 @@ const hookCases = [
     expectDecision: 'allow'
   },
   {
+    name: 'heredoc body mentioning `agy-bridge task` and & is data',
+    input: {
+      tool_name: 'Bash',
+      tool_input: { command: "cat >> notes.md <<'EOF'\n拦截 `agy-bridge task` 与 a & b\nagy-bridge task x &\nEOF\necho done" }
+    },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'real launch after a heredoc is still denied',
+    input: {
+      tool_name: 'Bash',
+      tool_input: { command: "cat > t.md <<EOF\nbrief\nEOF\nagy-bridge task \"按 t.md 执行\" > l 2>&1 & echo $!" }
+    },
+    expectDecision: 'deny'
+  },
+  {
     name: 'agy-bridge status subcommand',
     input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge status' } },
     expectDecision: 'allow'

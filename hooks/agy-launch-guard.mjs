@@ -38,8 +38,29 @@ export function isAgyBridgeTaskCommand(command) {
   if (typeof command !== 'string' || !command.trim()) {
     return false;
   }
-  const unquoted = command.replace(QUOTED_RE, '""');
-  return AGY_TASK_CMD_RE.test(unquoted);
+  return AGY_TASK_CMD_RE.test(shellCode(command));
+}
+
+const HEREDOC_START_RE = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
+
+/**
+ * Keep only the parts of a command the shell executes: drop heredoc bodies
+ * (data written to files, often task briefs that mention agy-bridge) and
+ * quoted strings.
+ */
+function shellCode(command) {
+  const kept = [];
+  let terminator = null;
+  for (const line of command.split('\n')) {
+    if (terminator !== null) {
+      if (line.replace(/^\t+/, '') === terminator) terminator = null;
+      continue;
+    }
+    kept.push(line);
+    const m = line.match(HEREDOC_START_RE);
+    if (m) terminator = m[2];
+  }
+  return kept.join('\n').replace(QUOTED_RE, '""');
 }
 
 // A lone `&` (not `&&`, `>&`, `&>`, `<&`, `|&`) backgrounds a job.
@@ -50,7 +71,7 @@ const BACKGROUND_AMP_RE = /(?<![&><|])&(?![&>])/;
  * the shell exits at once and the harness reports completion too early.
  */
 export function detachesWithoutWait(command) {
-  const unquoted = command.replace(QUOTED_RE, '""');
+  const unquoted = shellCode(command);
   return BACKGROUND_AMP_RE.test(unquoted) && !/(?:^|[\s;&|(])wait\b/.test(unquoted);
 }
 
