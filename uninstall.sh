@@ -25,11 +25,17 @@ for SKILL_PATH in "${SKILL_PATHS[@]}"; do
   fi
 done
 
-# 3. Remove Claude command
+# 3. Remove Claude command and launch guard hook
 CLAUDE_CMD="$HOME/.claude/commands/agy.md"
 if [[ -L "$CLAUDE_CMD" || -f "$CLAUDE_CMD" ]]; then
   rm -f "$CLAUDE_CMD"
   echo "✅ Removed Claude command: $CLAUDE_CMD"
+fi
+
+CLAUDE_HOOK="$HOME/.claude/hooks/agy-launch-guard.mjs"
+if [[ -L "$CLAUDE_HOOK" || -f "$CLAUDE_HOOK" ]]; then
+  rm -f "$CLAUDE_HOOK"
+  echo "✅ Removed Claude hook: $CLAUDE_HOOK"
 fi
 
 echo ""

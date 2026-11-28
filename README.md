@@ -121,6 +121,29 @@ or
 /agy --resume --write Now add SIMD optimizations
 ```
 
+### Launch Guard Hook (`PreToolUse`)
+When invoking `agy-bridge task` from Claude Code, launching it in a foreground Bash call (or backgrounding with shell `&`) causes Claude Code to lose task-completion notifications. `hooks/agy-launch-guard.mjs` is a `PreToolUse` hook that denies `Bash` calls invoking `agy-bridge task` unless `run_in_background: true` is set.
+
+Add the hook to `~/.claude/settings.json` (after running `./install.sh`, which links `~/.claude/hooks/agy-launch-guard.mjs`):
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ~/.claude/hooks/agy-launch-guard.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+Read-only subcommands such as `agy-bridge status` and `agy-bridge list`, non-Bash tools, and strings inside quotes or `grep`/`echo` arguments are allowed through untouched.
+
 ---
 
 ## 🛠️ Uninstallation

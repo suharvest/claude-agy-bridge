@@ -544,6 +544,132 @@ try {
   }
 }
 
+// 14. Launch guard PreToolUse hook (table-driven)
+console.log('Test 14: Launch guard PreToolUse hook (table-driven)');
+const hookPath = path.resolve(__dirname, '..', 'hooks', 'agy-launch-guard.mjs');
+const expectedDenyReason =
+  'agy-bridge task 必须用 run_in_background: true 启动，命令末尾不要加 &；多个任务在同一条消息里发多个 Bash 调用，或写成 a & b & wait。否则任务完成时主线程收不到通知。';
+
+const hookCases = [
+  // Deny cases
+  {
+    name: 'background & without run_in_background',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge task "x" --write > l 2>&1 &' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'setsid wrapper with &',
+    input: { tool_name: 'Bash', tool_input: { command: 'setsid agy-bridge task x &' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'chained cd && nohup full-path agy-bridge task',
+    input: {
+      tool_name: 'Bash',
+      tool_input: { command: 'cd d && nohup /home/u/.local/bin/agy-bridge task x > l 2>&1 & echo $!' }
+    },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'foreground without & and run_in_background unset',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge task "x" --write' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'env VAR=... wrapper without run_in_background',
+    input: { tool_name: 'Bash', tool_input: { command: 'env FOO=1 BAR="a b" agy-bridge task x' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'timeout N wrapper without run_in_background',
+    input: { tool_name: 'Bash', tool_input: { command: 'timeout 60 agy-bridge task x' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'subshell $(agy-bridge task x) without run_in_background',
+    input: { tool_name: 'Bash', tool_input: { command: 'out=$(agy-bridge task x)' } },
+    expectDecision: 'deny'
+  },
+  {
+    name: 'run_in_background explicitly false',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge task x', run_in_background: false } },
+    expectDecision: 'deny'
+  },
+  // Allow cases
+  {
+    name: 'run_in_background: true (direct task)',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge task "x" --write', run_in_background: true } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'run_in_background: true (chained nohup full-path)',
+    input: {
+      tool_name: 'Bash',
+      tool_input: {
+        command: 'cd d && nohup /home/u/.local/bin/agy-bridge task x',
+        run_in_background: true
+      }
+    },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'agy-bridge status subcommand',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge status' } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'agy-bridge list subcommand',
+    input: { tool_name: 'Bash', tool_input: { command: 'agy-bridge list' } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'grep single-quoted agy-bridge task',
+    input: { tool_name: 'Bash', tool_input: { command: "grep -n 'agy-bridge task' f" } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'echo double-quoted agy-bridge task',
+    input: { tool_name: 'Bash', tool_input: { command: 'echo "agy-bridge task"' } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'echo double-quoted with semicolon inside quotes',
+    input: { tool_name: 'Bash', tool_input: { command: 'echo "a; agy-bridge task x"' } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'non-Bash tool (Read)',
+    input: { tool_name: 'Read', tool_input: { command: 'agy-bridge task x' } },
+    expectDecision: 'allow'
+  },
+  {
+    name: 'malformed JSON stdin allowed',
+    rawInput: '{not-valid-json',
+    expectDecision: 'allow'
+  }
+];
+
+for (const tc of hookCases) {
+  const stdinText = tc.rawInput !== undefined ? tc.rawInput : JSON.stringify(tc.input);
+  const res = spawnSync(process.execPath, [hookPath], {
+    input: stdinText,
+    encoding: 'utf8'
+  });
+  assert.equal(res.status, 0, `Hook case '${tc.name}' must exit 0, got ${res.status}; stderr=${res.stderr}`);
+  const out = res.stdout.trim();
+  if (tc.expectDecision === 'deny') {
+    assert.ok(out.length > 0, `Hook case '${tc.name}' expected deny JSON, got empty stdout`);
+    const parsedOut = JSON.parse(out);
+    assert.equal(parsedOut.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.equal(parsedOut.hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(parsedOut.hookSpecificOutput.permissionDecisionReason, expectedDenyReason);
+    console.log(`  [PASS] deny  | ${tc.name}`);
+  } else {
+    assert.equal(out, '', `Hook case '${tc.name}' expected empty stdout (allow), got: ${out}`);
+    console.log(`  [PASS] allow | ${tc.name}`);
+  }
+}
+
 console.log('✅ All unit tests passed successfully!');
 
 // Clean up

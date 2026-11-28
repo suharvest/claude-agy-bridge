@@ -5,13 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_SOURCE="$SCRIPT_DIR/bin/agy-bridge"
 SKILL_SOURCE="$SCRIPT_DIR/skills/agy-bridge"
 CMD_SOURCE="$SCRIPT_DIR/commands/agy.md"
+HOOK_SOURCE="$SCRIPT_DIR/hooks/agy-launch-guard.mjs"
 
 echo "=================================================="
 echo " 🛡️  Installing claude-agy-bridge"
 echo "=================================================="
 
-# Ensure bin script is executable
-chmod +x "$BIN_SOURCE"
+# Ensure executable scripts have +x
+chmod +x "$BIN_SOURCE" "$HOOK_SOURCE"
 
 # 1. Determine target binary directory
 if [[ -n "${PREFIX:-}" && -d "$PREFIX/bin" ]]; then
@@ -57,7 +58,7 @@ for SKILL_BASE in "${SKILL_TARGET_BASES[@]}"; do
   fi
 done
 
-# 3. Link Claude Code slash command (/agy)
+# 3. Link Claude Code slash command (/agy) and launch guard hook
 if [[ -d "$HOME/.claude" ]]; then
   CLAUDE_CMD_DIR="$HOME/.claude/commands"
   mkdir -p "$CLAUDE_CMD_DIR"
@@ -67,6 +68,16 @@ if [[ -d "$HOME/.claude" ]]; then
   fi
   ln -s "$CMD_SOURCE" "$TARGET_CMD"
   echo "✅ Linked Claude command: $TARGET_CMD -> $CMD_SOURCE"
+
+  CLAUDE_HOOK_DIR="$HOME/.claude/hooks"
+  mkdir -p "$CLAUDE_HOOK_DIR"
+  TARGET_HOOK="$CLAUDE_HOOK_DIR/agy-launch-guard.mjs"
+  if [[ -L "$TARGET_HOOK" || -f "$TARGET_HOOK" ]]; then
+    rm -f "$TARGET_HOOK"
+  fi
+  ln -s "$HOOK_SOURCE" "$TARGET_HOOK"
+  echo "✅ Linked Claude PreToolUse hook: $TARGET_HOOK -> $HOOK_SOURCE"
+  echo "   To enable it, register 'node ~/.claude/hooks/agy-launch-guard.mjs' under hooks.PreToolUse in ~/.claude/settings.json (see README.md)."
 fi
 
 # 4. Validate installation

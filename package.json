@@ -8,6 +8,7 @@
   },
   "files": [
     "bin",
+    "hooks",
     "lib",
     "skills",
     "commands",
