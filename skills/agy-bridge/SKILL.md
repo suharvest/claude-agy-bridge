@@ -28,6 +28,8 @@ Do **NOT** use when:
 
 - **Default Read-Only Safety**: By default, `agy-bridge task` runs in read-only safe mode. Antigravity can inspect files and suggest architecture, but cannot modify disk or execute destructive commands.
 - **Opt-in Write (`--write`)**: When code implementation or modifications are needed, pass `--write`. This enables `--dangerously-skip-permissions` on Antigravity.
+- **Launch in the background (Claude Code)**: Run `agy-bridge task ... > <log> 2>&1` with `run_in_background: true` and no trailing `&` (several tasks: one Bash call each, or `a & b & wait`). Otherwise the harness is not notified when the task ends; the launch guard hook denies such calls.
+- **Stopping a task**: Use TaskStop on its task id, or `kill -TERM <bridge pid>`. Never send SIGKILL (`-9`) to agy or agy-bridge.
 - **Session Continuity (`--resume`)**: Always use `--resume` for iterative follow-ups on the same topic to reuse the previous session context and preserve conversational memory.
 
 ---
