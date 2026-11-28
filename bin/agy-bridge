@@ -257,10 +257,12 @@ async function main() {
         console.log(result.markdown);
       }
 
-      process.exit(result.exitCode);
+      process.exitCode = result.exitCode;
+      return;
     } catch (err) {
       console.error(`Error: ${err.message}`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   }
 

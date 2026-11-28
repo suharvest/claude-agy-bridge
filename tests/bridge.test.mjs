@@ -2,14 +2,46 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const binPath = path.resolve(__dirname, '..', 'bin', 'agy-bridge');
 
-// Set isolated test state dir
+// Set isolated test state dir & stub AGY_BIN (never invoke real agy)
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bridge-test-'));
-process.env.CLAUDE_AGY_STATE_DIR = testDir;
+const stateDir = path.join(testDir, 'state');
+fs.mkdirSync(stateDir, { recursive: true });
+process.env.CLAUDE_AGY_STATE_DIR = stateDir;
+
+const defaultStubPath = path.join(testDir, 'agy-stub.sh');
+fs.writeFileSync(
+  defaultStubPath,
+  `#!/usr/bin/env bash
+if [[ "$1" == "--version" ]]; then
+  echo "agy-stub 0.0.1"
+  exit 0
+fi
+prompt=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-p" ]]; then
+    prompt="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+if [[ -n "\${STUB_DELETE_STATE:-}" && -f "\$STUB_DELETE_STATE" ]]; then
+  rm -f "\$STUB_DELETE_STATE"
+fi
+exit_code="\${STUB_EXIT_CODE:-0}"
+printf '{"response":"stub-resp-%s","conversation_id":"conv-%s","status":"%s"}\n' "$prompt" "$prompt" "$([[ "$exit_code" -eq 0 ]] && echo SUCCESS || echo FAILED)"
+exit "$exit_code"
+`,
+  { mode: 0o755 }
+);
+process.env.AGY_BIN = defaultStubPath;
 
 const {
   createJob,
@@ -113,7 +145,65 @@ assert.equal(fs.readFileSync(savedPath, 'utf8'), md);
 console.log('Test 5: Setup Health Check');
 const setupRes = checkSetup();
 assert.equal(setupRes.healthy, true);
-assert.ok(setupRes.agyBin);
+assert.equal(setupRes.agyBin, defaultStubPath);
+
+// 6. parent_job_id written directly in createJob
+console.log('Test 6: parent_job_id written directly in createJob');
+const childJob = createJob({
+  mode: 'task',
+  prompt: 'Follow-up query',
+  workspaceRoot: dummyWorkspace,
+  parentJobId: job1.id
+});
+assert.equal(childJob.parent_job_id, job1.id);
+assert.equal(getJob(childJob.id).parent_job_id, job1.id);
+
+// 7. Result preservation when state directory is read-only
+console.log('Test 7: Result preservation on read-only state directory');
+const roStateDir = path.join(testDir, 'ro-state');
+fs.mkdirSync(roStateDir, { recursive: true });
+fs.chmodSync(roStateDir, 0o555);
+try {
+  const roOk = spawnSync(process.execPath, [binPath, 'task', 'ro-ok', '--dir', dummyWorkspace], {
+    env: { ...process.env, CLAUDE_AGY_STATE_DIR: roStateDir, AGY_BIN: defaultStubPath },
+    encoding: 'utf8'
+  });
+  assert.equal(roOk.status, 0, `Expected exit 0, got ${roOk.status}; stderr=${roOk.stderr}`);
+  assert.ok(roOk.stdout.includes('stub-resp-ro-ok'), 'stdout must still contain agy response');
+  assert.ok(roOk.stderr.includes('agy-bridge: warning:'), 'stderr must log warning');
+
+  const roFail = spawnSync(process.execPath, [binPath, 'task', 'ro-fail', '--dir', dummyWorkspace], {
+    env: {
+      ...process.env,
+      CLAUDE_AGY_STATE_DIR: roStateDir,
+      AGY_BIN: defaultStubPath,
+      STUB_EXIT_CODE: '7'
+    },
+    encoding: 'utf8'
+  });
+  assert.equal(roFail.status, 7, `Expected exit 7 (agy exit code), got ${roFail.status}`);
+  assert.ok(roFail.stdout.includes('stub-resp-ro-fail'), 'stdout must still contain agy response on non-zero exit');
+  assert.ok(roFail.stderr.includes('agy-bridge: warning:'), 'stderr must log warning');
+} finally {
+  fs.chmodSync(roStateDir, 0o700);
+}
+
+// 8. Result preservation when job state is lost mid-flight (updateJob throws)
+console.log('Test 8: Result preservation when job record is missing during updateJob');
+const lostStateDir = path.join(testDir, 'lost-state');
+fs.mkdirSync(lostStateDir, { recursive: true });
+const lostRes = spawnSync(process.execPath, [binPath, 'task', 'lost-job', '--dir', dummyWorkspace], {
+  env: {
+    ...process.env,
+    CLAUDE_AGY_STATE_DIR: lostStateDir,
+    AGY_BIN: defaultStubPath,
+    STUB_DELETE_STATE: path.join(lostStateDir, 'jobs.json')
+  },
+  encoding: 'utf8'
+});
+assert.equal(lostRes.status, 0, `Expected exit 0, got ${lostRes.status}; stderr=${lostRes.stderr}`);
+assert.ok(lostRes.stdout.includes('stub-resp-lost-job'), 'stdout must preserve agy response even if updateJob throws');
+assert.ok(lostRes.stderr.includes('agy-bridge: warning:'), 'stderr must log warning on updateJob failure');
 
 console.log('✅ All unit tests passed successfully!');
 
